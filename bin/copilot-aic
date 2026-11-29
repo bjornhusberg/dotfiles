@@ -11,6 +11,7 @@ The monthly budget defaults to the AIC_MONTHLY_BUDGET env var, or 25000.
 
 import argparse
 import calendar
+import json
 import os
 import sqlite3
 import sys
@@ -120,44 +121,42 @@ def fmt_remaining(remaining: float) -> str:
     return f"{remaining:,.0f} AIC"
 
 
-def _main_xbar(monthly_budget: int) -> None:
-    """Machine-readable output for toolbox: percentage=<float> on line 1, then --- + stats."""
+def _main_json(monthly_budget: int) -> None:
+    """Raw figures as JSON for the toolbox plugin; exits 1 when the session store is missing."""
     if not DB_PATH.exists():
-        return
-
+        print(json.dumps({"error": "session store not found"}))
+        sys.exit(1)
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     try:
         u = compute_usage(conn, monthly_budget, date.today())
-        if u["used_today"] <= 0:
-            return  # no output = copilot icon hidden
-        print(f"percentage={u['percentage']:.6f}")
-        print(f"Copilot AIC ({u['percentage']:.0f}% used)")
-        print(f"--{u['month']} · working day {u['worked_days']} of {u['days_total']} | refresh=true")
-        print("-- --- | refresh=true")
-        print(f"--Monthly budget: {monthly_budget:,} AIC | refresh=true")
-        print(f"--Used this month: {u['used_month']:,.0f} AIC ({u['used_month'] / monthly_budget * 100:.0f}%) | refresh=true")
-        print(f"--Remaining: {fmt_remaining(monthly_budget - u['used_month'])} | refresh=true")
-        print("-- --- | refresh=true")
-        print(f"--Baseline per working day: {u['ideal_daily']:,.0f} AIC | refresh=true")
-        print(f"--Today's budget: {max(u['max_today'], 0):,.0f} AIC | refresh=true")
-        print(f"--Used today: {u['used_today']:,.0f} AIC ({u['percentage']:.0f}%) | refresh=true")
-        print(f"--Remaining: {fmt_remaining(u['max_today'] - u['used_today'])} | refresh=true")
-    except Exception:
-        return
     finally:
         conn.close()
+    print(json.dumps({
+        "month": u["month"],
+        "worked_days": u["worked_days"],
+        "days_total": u["days_total"],
+        "monthly_budget": monthly_budget,
+        "used_month": u["used_month"],
+        "used_month_pct": u["used_month"] / monthly_budget * 100,
+        "remaining_month": monthly_budget - u["used_month"],
+        "ideal_daily": u["ideal_daily"],
+        "todays_budget": max(u["max_today"], 0),
+        "used_today": u["used_today"],
+        "used_today_pct": u["percentage"],
+        "remaining_today": u["max_today"] - u["used_today"],
+    }))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Show GitHub Copilot AIC usage statistics.")
     parser.add_argument("--budget", type=int, default=None, help="Monthly AIC budget (overrides env var)")
-    parser.add_argument("--xbar", action="store_true", help="Machine-readable output for xbar toolbox plugin")
+    parser.add_argument("--json", action="store_true", help="Raw figures as JSON")
     args = parser.parse_args()
 
     monthly_budget = args.budget if args.budget and args.budget > 0 else parse_budget(os.environ.get("AIC_MONTHLY_BUDGET"))
 
-    if args.xbar:
-        _main_xbar(monthly_budget)
+    if args.json:
+        _main_json(monthly_budget)
         return
 
     if not DB_PATH.exists():
