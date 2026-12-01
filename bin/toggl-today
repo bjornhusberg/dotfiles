@@ -5,17 +5,40 @@
 #   security add-generic-password -a "$USER" -s toggl-api-token -w
 set -euo pipefail
 
-TOGGL_API_TOKEN=${TOGGL_API_TOKEN:-$(security find-generic-password -a "$USER" -s toggl-api-token -w 2>/dev/null || true)}
-if [[ -z "$TOGGL_API_TOKEN" ]]; then
-  echo "No token found. Run: security add-generic-password -a \"\$USER\" -s toggl-api-token -w" >&2
-  exit 1
+# Toggl allows only ~30 API calls per hour, so the response is cached and the total is computed from the
+# cache. After a failed call (for example quota exhausted) the API is left alone for 10 minutes.
+CACHE_DIR="$HOME/.cache/toggl-today"
+CACHE="$CACHE_DIR/$(date +%Y-%m-%d).json"
+BACKOFF="$CACHE_DIR/backoff"
+CACHE_TTL=300
+BACKOFF_TTL=600
+mkdir -p "$CACHE_DIR"
+find "$CACHE_DIR" -name '*.json' -mtime +1 -delete 2>/dev/null || true
+
+age() { echo $(( $(date +%s) - $(stat -f%m "$1") )); }
+
+if [[ ! -f "$CACHE" || $(age "$CACHE") -ge $CACHE_TTL ]] && [[ ! -f "$BACKOFF" || $(age "$BACKOFF") -ge $BACKOFF_TTL ]]; then
+  TOGGL_API_TOKEN=${TOGGL_API_TOKEN:-$(security find-generic-password -a "$USER" -s toggl-api-token -w 2>/dev/null || true)}
+  if [[ -z "$TOGGL_API_TOKEN" ]]; then
+    echo "No token found. Run: security add-generic-password -a \"\$USER\" -s toggl-api-token -w" >&2
+    exit 1
+  fi
+  start=$(date +%Y-%m-%d)
+  end=$(date -v+1d +%Y-%m-%d)
+  if response=$(curl -sS --fail-with-body -u "${TOGGL_API_TOKEN}:api_token" \
+    "https://api.track.toggl.com/api/v9/me/time_entries?start_date=${start}&end_date=${end}" 2>/dev/null); then
+    echo "$response" > "$CACHE"
+    rm -f "$BACKOFF"
+  else
+    : > "$BACKOFF"
+  fi
 fi
 
-start=$(date +%Y-%m-%d)
-end=$(date -v+1d +%Y-%m-%d)
-
-response=$(curl -sS --fail-with-body -u "${TOGGL_API_TOKEN}:api_token" \
-  "https://api.track.toggl.com/api/v9/me/time_entries?start_date=${start}&end_date=${end}")
+if [[ ! -f "$CACHE" ]]; then
+  echo "Toggl unavailable (no cached data)" >&2
+  exit 1
+fi
+response=$(cat "$CACHE")
 
 # A running entry has a negative duration: -(start epoch), so use now - start instead.
 echo "$response" | jq -r --argjson now "$(date +%s)" '
